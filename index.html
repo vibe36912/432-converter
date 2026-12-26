@@ -312,10 +312,17 @@ async function encode(o){
   if(err)throw err;if(i%5==0)prog(i/N);
  }
  await ve.flush();ve.close();if(err)throw err;mux.finalize();
- return new Blob([mux.target.buffer],{type:'video/webm'});
+ // No metadata: blank the muxer's name, its only tag.
+ const bytes=new Uint8Array(mux.target.buffer),head=String.fromCharCode(...bytes.subarray(0,4096)),tag='https://github.com/Vanilagy/webm-muxer';
+ for(let i=head.indexOf(tag);i>=0;i=head.indexOf(tag,i+1))bytes.fill(0,i,i+tag.length);
+ return new Blob([bytes],{type:'video/webm'});
 }
 
-const outName=(ext='webm')=>file.name.replace(/\.[^.]+$/,'')+'_432.'+ext;
+// Name: source_-31.77cents (+ _avg if the shift follows drifting tuning), or source_noaudio.
+const outName=(o,ext='webm',avg=drift)=>{const c=Math.round(120000*Math.log2(o.r))/100||0;
+ return file.name.replace(/\.[^.]+$/,'')+(muted()?'_noaudio':`_${c>0?'+':''}${c.toFixed(2)}cents${avg?'_avg':''}`)+'.'+ext};
+// No tags, encoder stamps or x264 settings block in MP4s.
+const CLEAN=['-metadata:s','encoder= ','-map_metadata','-1','-map_metadata:s','-1','-map_chapters','-1','-fflags','+bitexact','-flags:v','+bitexact','-flags:a','+bitexact','-bsf:v','filter_units=remove_types=6'];
 
 const FF='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core';
 function runFF(files,cmds,onp){
@@ -341,7 +348,7 @@ async function toMp4(frames,snd,o,n){
  stage(`Attempt ${n}: loading the MP4 encoder (about 31 MB)`,null);
  let seen=-1;
  const data=await runFF(files,[['-i','v.webm',...enc,'-pass','1','-an','-f','null','/dev/null'],
-  ['-i','v.webm',...ain,...enc,'-pass','2',...(snd?['-c:a','aac','-b:a',''+o.ab]:['-an']),'-movflags','+faststart','out.mp4']],
+  ['-i','v.webm',...ain,...enc,'-pass','2',...(snd?['-c:a','aac','-b:a',''+o.ab]:['-an']),...CLEAN,'-movflags','+faststart','out.mp4']],
   (p,f)=>{if(p!=seen){seen=p;stage(`Attempt ${n}: MP4 pass ${p+1} of 2`)}prog(Math.max(0,Math.min(1,f||0)))});
  return new Blob([data],{type:'video/mp4'});
 }
@@ -361,7 +368,7 @@ async function stillMp4(snd,o,n){
  let on;
  const data=await runFF(files,[['-loop','1','-framerate','1','-i','i.png',...ain,'-t',o.out.toFixed(3),
   '-c:v','libx264','-preset','medium','-tune','stillimage','-crf',''+(16+4*n),'-g','60','-pix_fmt','yuv420p',
-  ...(snd?['-c:a','aac','-b:a',''+o.ab]:[]),'-movflags','+faststart','out.mp4']],
+  ...(snd?['-c:a','aac','-b:a',''+o.ab]:[]),...CLEAN,'-movflags','+faststart','out.mp4']],
   (p,f,t)=>{if(!on){on=1;stage(`Attempt ${n}: making the still-picture MP4`)}prog(Math.max(0,Math.min(1,t/1e6/o.out||0)))});
  return new Blob([data],{type:'video/mp4'});
 }
@@ -399,7 +406,7 @@ async function convert(mp4){
   }
   if(!best)throw Error(`Still over ${mb(max)}. Trim the clip, raise the max size or remove the audio.`);
   const url=outUrl=URL.createObjectURL(best),vid=document.createElement('video'),a=document.createElement('a');
-  vid.src=url;vid.controls=true;a.href=url;a.download=outName(mp4?'mp4':'webm');a.className='btn';a.textContent=mp4?'Save MP4':'Save WebM';
+  vid.src=url;vid.controls=true;a.href=url;a.download=outName(o,mp4?'mp4':'webm');a.className='btn';a.textContent=mp4?'Save MP4':'Save WebM';
   $('out').append(vid,document.createElement('br'),a);
   $('ptext').textContent=`Done: ${mb(best.size)} of ${mb(max)}.`;
  }catch(e){$('ptext').textContent='Conversion failed: '+e.message}
@@ -410,10 +417,10 @@ $('go').onclick=()=>convert(false);$('go4').onclick=()=>convert(true);
 $('cmd').onclick=()=>{
  const o=plan();if(!(o.out>0))return say('The end must be after the start.');
  const q=s=>`'${s.replace(/'/g,"'\\''")}'`;
- const meta='-map_metadata -1 -map_metadata:s -1 -map_chapters -1';
+ const meta='-map_metadata -1 -map_metadata:s -1 -map_chapters -1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -metadata:s encoder=" "';
  const c=`ffmpeg -y -ss ${o.a0} -t ${(o.a1-o.a0).toFixed(3)} -i ${q(file.name)} -vf "setpts=PTS/${o.r.toFixed(6)},fps=${(o.fps*o.r).toFixed(3)},scale=${o.w}:${o.h}:flags=lanczos,format=yuv420p" -c:v libvpx-vp9 -b:v ${Math.round(o.vb/1000)}k -deadline good -cpu-used 1 -row-mt 1 ${meta}`;
  const af=!muted()?`-ac ${Math.min(2,audio.numberOfChannels)} -af "aresample=48000,asetrate=${Math.round(SR*o.r)},aresample=48000" -c:a libopus -b:a ${Math.round(o.ab/1000)}k`:'-an';
- const s=o.pic?`ffmpeg -y ${art?`-loop 1 -framerate 1 -i ${q(artName)}`:'-f lavfi -i color=0x17132a:s=1280x720:r=1'} -ss ${o.a0} -t ${(o.a1-o.a0).toFixed(3)} -i ${q(file.name)} -map 0:v -map '1:a?' -vf scale=${o.w}:${o.h},format=yuv420p -c:v libvpx-vp9 -crf 32 -b:v ${Math.round(o.vb/1000)}k ${meta} ${af} -t ${o.out.toFixed(3)} ${q(outName())}`:`${c} -pass 1 -an -f null /dev/null &&\n${c} -pass 2 ${af} ${q(outName())}`;
+ const s=o.pic?`ffmpeg -y ${art?`-loop 1 -framerate 1 -i ${q(artName)}`:'-f lavfi -i color=0x17132a:s=1280x720:r=1'} -ss ${o.a0} -t ${(o.a1-o.a0).toFixed(3)} -i ${q(file.name)} -map 0:v -map '1:a?' -vf scale=${o.w}:${o.h},format=yuv420p -c:v libvpx-vp9 -crf 32 -b:v ${Math.round(o.vb/1000)}k ${meta} ${af} -t ${o.out.toFixed(3)} ${q(outName(o,'webm',false))}`:`${c} -pass 1 -an -f null /dev/null &&\n${c} -pass 2 ${af} ${q(outName(o,'webm',false))}`;
  $('pre').textContent=s+'\n\n# Quoted for bash or zsh (macOS, Linux).'+(drift?'\n# Uses one average shift. Only the Convert button follows shifting tuning.':'');
  $('pre').hidden=false;(navigator.clipboard?.writeText(s)??Promise.reject()).then(()=>$('ptext').textContent='Command copied.',()=>$('ptext').textContent='Couldn’t copy. Select the command below.');
 };
