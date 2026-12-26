@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>432 converter</title><!-- v1.15 -->
+<script src="https://cdn.jsdelivr.net/npm/webm-muxer@5.1.4/build/webm-muxer.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#17132a;--panel:#241d40;--ink:#eee9fb;--dim:#aca3cc;--gold:#f0bd55}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 system-ui,sans-serif}
+main{max-width:1300px;margin:auto;padding:24px 16px 60px}
+h1{font:600 46px/1.1 Georgia,serif;margin:0;color:var(--gold)}
+p{color:var(--dim)}
+#idrop{margin-top:10px;padding:18px!important}#thumb{max-height:90px;vertical-align:middle;margin-right:10px;border-radius:8px}
+#drop,#idrop{display:block;border:2px dashed var(--gold);border-radius:14px;padding:34px;text-align:center;cursor:pointer;transition:border-color .12s,background-color .12s,box-shadow .12s,transform .12s,opacity .12s}
+#drop.over,#idrop.over{border-style:solid;transform:scale(1.01)}
+#drop.over{background:#f0bd5526;border-color:#ffd87a;color:#fff;box-shadow:0 0 0 3px #f0bd5555,0 0 22px #f0bd5540}
+#idrop.over{background:#6fdcc422;border-color:#6fdcc4;color:#eafffa;box-shadow:0 0 0 3px #6fdcc44d,0 0 22px #6fdcc438}
+#drop.dim,#idrop.dim{opacity:.42}
+video,canvas{width:100%;display:block;border-radius:10px;background:#0e0b1c;margin-top:14px}
+video{max-height:340px}
+canvas{height:clamp(300px,calc(100vh - 210px),640px);cursor:ew-resize;touch-action:pan-y}
+button,input,.btn{font:inherit;color:var(--ink);background:var(--panel);border:1px solid #51437f;border-radius:10px;padding:10px 16px}
+button{cursor:pointer}
+[aria-pressed=true],#go,#go4,.btn{background:var(--gold);color:#231a04;font-weight:700}
+:focus-visible{outline:3px solid #6fdcc4}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0}
+input[type=number]{width:110px}
+.row.bar{gap:8px;margin:8px 0}.bar button{padding:6px 12px}.bar input[type=number]{width:100px;padding:5px 8px}#info,#read{margin:4px 0}
+.warn{color:#ffb86b;font-weight:700}
+#wrap.auto canvas{box-shadow:0 0 0 3px #22c55e}#wrap.unsure canvas{box-shadow:0 0 0 3px #ffb86b}canvas:focus-visible{outline-offset:4px}
+progress{width:100%;accent-color:var(--gold)}
+pre{white-space:pre-wrap;word-break:break-all;background:#0e0b1c;padding:12px;font-size:14px}
+#log{color:var(--dim)}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>432 converter</h1>
+<p>Retunes to Verdi A = 432 by true varispeed, then fits your video under the size you choose.</p>
+<label id="drop" for="file">Drop a video or audio file here, or click to choose one</label>
+<input id="file" type="file" accept="video/*,audio/*" hidden>
+<label id="idrop" for="ifile">Drop a picture here to use as a still video (for audio files, or to replace the video picture)</label>
+<input id="ifile" type="file" accept="image/*" hidden>
+<p id="ipick" hidden><img id="thumb" alt="Chosen picture"><button id="iclear">Remove picture</button></p>
+<p id="status" role="status"></p>
+<div id="app" hidden>
+<video id="vid" controls playsinline></video>
+<div id="wrap"><canvas id="cv" tabindex="0" aria-label="Tuning graph. Drag or use arrow keys to move your wave onto the lines."></canvas></div>
+<div class="row bar"><button id="play">Play</button><button id="auto">Auto align</button><button id="iso">440 → 432</button><button id="off">No retune</button><button id="prev" title="Hop down one green line">◀ Green</button><button id="next" title="Hop up one green line">Green ▶</button><label><input type="checkbox" id="snap"> Snap to green</label><label>Shift <input id="cents" type="number" step="0.1"> cents</label><label>Source A <input id="srcA" type="number" step="0.1"> Hz</label><button id="zout">Zoom −</button><button id="zin">Zoom +</button><button id="home">Reset view</button><label><input type="checkbox" id="follow"> Follow shifting tuning</label></div>
+<p id="info"></p><p id="read"></p>
+<p>Grey is before, <b style="color:#ff9233">tangerine</b> is after. Green lines are Verdi 432, blue dashed lines are ISO 440. Drag sideways to retune, scroll to zoom, drag the note strip to move along. A green border means your wave is lined up with the detected tuning; orange means that detection is shaky.</p>
+<div class="row" id="pri"><button data-p="sound" aria-pressed="false">Favor sound</button><button data-p="bal" aria-pressed="true">Balanced</button><button data-p="pic" aria-pressed="false">Favor picture</button></div>
+<div class="row">Clip from <input id="from" type="number" min="0" step="0.1" aria-label="Start second"> to <input id="to" type="number" min="0" step="0.1" aria-label="End second"> seconds</div>
+<div class="row"><label>Max file size <input id="max" type="number" min="0.5" step="0.5" value="6"> MB</label><label><input type="checkbox" id="mute"> Remove audio</label></div>
+<p id="plan"></p>
+<div class="row"><button id="go">Convert to WebM</button><button id="go4">Convert to MP4</button><button id="cmd">Copy ffmpeg command (best quality)</button></div>
+</div>
+<p id="ptext"></p><progress id="bar" value="0" hidden></progress><ul id="log"></ul>
+<div id="out"></div><pre id="pre" hidden></pre>
+</main>
+<script>
+const $=id=>document.getElementById(id), v=$('vid'), cv=$('cv');
+const SR=48000, ISO=1200*Math.log2(432/440);
+let file,audio,pcm,peaks=[],segs=[],shift=0,est=0,conf=0,spread=0,drift=false,prio='bal',dur=0,W0,H0,fps=30,still=false,base=220;
+const wrap=c=>((c+50)%100+100)%100-50;
+const NOTES=['A','A#','B','C','C#','D','D#','E','F','F#','G','G#'],note=n=>NOTES[(n%12+12)%12];
+let lo=-1292,span=1320,hover=null;
+const say=t=>$('status').textContent=t;
+const limit=()=>Math.max(.5,+$('max').value||6)*1e6,mb=n=>(n/1e6).toFixed(2)+' MB';
+const muted=()=>$('mute').checked||!audio,rat=t=>muted()?1:ratio(t);
+let label='',pct=0,t0=0,tick;
+const clock=s=>(s=Math.round(s))<60?`${s} s`:`${Math.floor(s/60)} min ${s%60} s`;
+function paint(){const s=(Date.now()-t0)/1000;
+ pct==null?$('bar').removeAttribute('value'):$('bar').value=pct;
+ $('ptext').textContent=`${label}${pct==null?'':`: ${Math.floor(pct*100)}%`}, ${clock(s)} elapsed${pct>.03&&pct<1?`, about ${clock(s*(1-pct)/pct)} left in this step`:''}`}
+const prog=f=>{pct=f;paint()},stage=(name,f=0)=>{label=name;t0=Date.now();prog(f)};
+const logLine=t=>{const li=document.createElement('li');li.textContent=t;$('log').append(li)};
+const seek=t=>new Promise(r=>{const done=()=>{clearTimeout(id);v.onseeked=null;r()},id=setTimeout(done,10000);v.onseeked=done;v.currentTime=t});
+
+function fft(re,im){const n=re.length;
+ for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+ for(let l=2;l<=n;l*=2){const a=-2*Math.PI/l,wr=Math.cos(a),wi=Math.sin(a);
+  for(let i=0;i<n;i+=l){let cr=1,ci=0;for(let k=i;k<i+l/2;k++){const m=k+l/2,tr=re[m]*cr-im[m]*ci,ti=re[m]*ci+im[m]*cr;
+   re[m]=re[k]-tr;im[m]=im[k]-ti;re[k]+=tr;im[k]+=ti;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
+
+function tune(list){
+ let x=0,y=0,t=0;
+ for(const p of list){const a=p.c*Math.PI/50;x+=p.w*Math.cos(a);y+=p.w*Math.sin(a);t+=p.w}
+ let e=Math.atan2(y,x)*50/Math.PI;
+ // Narrow in on the densest cluster, so overtones that sit off the note don't pull the answer.
+ for(const lim of[20,12,8,8]){let s=0,n=0;for(const p of list){const d=wrap(p.c-e);if(Math.abs(d)<lim){s+=d*p.w;n+=p.w}}if(n)e+=s/n}
+ return {e:wrap(e),R:t?Math.hypot(x,y)/t:0,n:list.length};
+}
+
+async function analyze(){
+ peaks=[];const N=16384,a=audio.getChannelData(0),b=audio.getChannelData(Math.min(1,audio.numberOfChannels-1));
+ const re=new Float64Array(N),im=new Float64Array(N),m=new Float64Array(N/2);
+ const lo=Math.round(100*N/SR),hi=Math.round(2000*N/SR);
+ for(let s=0,n=0;s<a.length;s+=N/2,n++){
+  for(let i=0;i<N;i++){const h=.5-.5*Math.cos(2*Math.PI*i/N);re[i]=(a[s+i]||0)*h;im[i]=(b[s+i]||0)*h}
+  fft(re,im);let max=0,sum=0;
+  // Left went in re and right in im. This reads their combined power, so opposite phase can't cancel.
+  for(let k=lo-1;k<=hi+1;k++){m[k]=Math.hypot(re[k],im[k],re[N-k],im[N-k])/2;max=Math.max(max,m[k]);sum+=m[k]}
+  // Noise-only frames have no standout peak, so they get no vote; others give their 24 strongest.
+  const found=[];
+  if(max>1&&max>5*sum/(hi-lo+3))for(let k=lo;k<=hi;k++){
+   if(m[k]<max*.1||m[k]<=m[k-1]||m[k]<m[k+1])continue;
+   const l=Math.log(m[k-1]+1e-9),c=Math.log(m[k]),r=Math.log(m[k+1]+1e-9),f=(k+.5*(l-r)/(l-2*c+r))*SR/N;
+   found.push({f,c:1200*Math.log2(f/440),w:Math.sqrt(m[k]/max),t:(s+N/2)/SR});
+  }
+  peaks.push(...found.sort((x,y)=>y.w-x.w).slice(0,24));
+  if(n%30==0){say(`Listening… ${Math.round(100*s/a.length)}%`);await new Promise(r=>setTimeout(r))}
+ }
+ const g=tune(peaks);est=g.e;conf=peaks.length<30?0:g.R;
+ segs=[];for(let t=0;t<audio.duration;t+=8){const part=peaks.filter(p=>p.t>=t&&p.t<t+8),q=tune(part);
+  // Needs several separate frames. Unwraps against recent segments, so drift past ±50 cents doesn't flip.
+  const p3=segs.slice(-3).map(x=>x.d),ref=p3.length<3?p3.at(-1)||0:p3.sort((a,b)=>a-b)[1];
+  if(q.n>30&&q.R>.3&&new Set(part.map(p=>p.t)).size>=8)segs.push({t:t+4,d:ref+wrap(q.e-est-ref)})}
+ // Median smoothing, ends included, so one odd stretch isn't mistaken for drifting tuning.
+ const med=(...v)=>v.sort((x,y)=>x-y)[1],d=segs.map(q=>q.d),k=d.length;
+ if(k>2){const y=d.map((v,i)=>i&&i<k-1?med(d[i-1],v,d[i+1]):v);
+  y[0]=med(d[0],y[1],3*y[1]-2*y[2]);y[k-1]=med(d[k-1],y[k-2],3*y[k-2]-2*y[k-3]);segs.forEach((q,i)=>q.d=y[i])}
+ spread=k>2?Math.max(...segs.map(q=>q.d))-Math.min(...segs.map(q=>q.d)):0;
+ base=[110,220,440,880].map(f=>[f,peaks.reduce((s,p)=>s+(p.f>=f&&p.f<f*2?p.w:0),0)]).sort((x,y)=>y[1]-x[1])[0][0];
+}
+
+function driftAt(t){
+ if(!drift||!segs.length)return 0;
+ const i=segs.findIndex(s=>s.t>t);
+ if(i<0)return segs.at(-1).d;if(!i)return segs[0].d;
+ const a=segs[i-1],b=segs[i];return a.d+(b.d-a.d)*(t-a.t)/(b.t-a.t);
+}
+const shiftAt=t=>shift-driftAt(t), ratio=t=>2**(shiftAt(t)/1200);
+let art=null,artName='';
+const newCanvas=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
+const rate=t=>v.playbackRate=Math.max(.0625,Math.min(16,ratio(t)));
+const paintArt=(g,w,h)=>{g.fillStyle='#17132a';g.fillRect(0,0,w,h);if(art){g.imageSmoothingQuality='high';g.drawImage(art,0,0,w,h)}};
+async function setArt(f){
+ if(!f||$('app').inert)return;
+ try{art=await createImageBitmap(f)}catch{return say('Couldn’t read that picture. Try a PNG or JPEG.')}
+ artName=f.name;URL.revokeObjectURL($('thumb').src);v.poster=$('thumb').src=URL.createObjectURL(f);$('ipick').hidden=false;
+ if(!$('app').hidden)update();
+}
+
+function autoAlign(){
+ const el=$('info');el.className='';drift=false;
+ if(!audio){shift=0;el.textContent='No readable audio, so the result will be silent.';el.className='warn';return update()}
+ if(conf<.2){shift=ISO;el.textContent='I couldn’t find a steady tuning (speech, noise or drums?). This is only the plain 440 → 432 shift. Check it by hand.'}
+ else{shift=ISO-est;drift=spread>15;
+  const A=(440*2**(est/1200)).toFixed(1);
+  el.textContent=conf<.45?`Not fully sure. The source may be A = ${A}. Check the peaks by eye and ear.`:`Confident: the source is tuned to about A = ${A}.`;
+  if(spread>15)el.textContent+=` Its tuning shifts by about ${Math.round(spread)} cents, so I’m following it.`}
+ if(conf<.45)el.className='warn';
+ update();
+}
+
+let cache={};
+// Tallest wave anywhere in the file, on screen or not, so moving the graph can't change the height scale.
+function tallest(bins,sig){const b=new Float32Array(5700);let top=1e-9;
+ for(const [c,w] of bins)for(let j=Math.max(0,Math.ceil(c+2850-3*sig)),e=Math.min(5699,c+2850+3*sig);j<=e;j++){const z=(j-2850-c)/sig;top=Math.max(top,b[j]+=w*Math.exp(-z*z/2))}
+ return top}
+function draw(){
+ const d=devicePixelRatio,W=cv.clientWidth,H=cv.clientHeight;if(!W)return;
+ cv.width=W*d;cv.height=H*d;const g=cv.getContext('2d');g.scale(d,d);
+ const X=c=>(c-lo)/span*W,B=Math.round(W),bw=span/B,sig=Math.max(3,Math.min(9,span/250)),r=3*sig/bw;
+ if(cache.p!==peaks||cache.n!==peaks.length||cache.d!==drift){const bin=fn=>{const m=new Map();for(const p of peaks){const c=Math.round((p.c+fn(p.t))*4)/4;m.set(c,(m.get(c)||0)+p.w)}return m};
+  cache={p:peaks,n:peaks.length,d:drift,raw:bin(()=>0),adj:bin(t=>-driftAt(t))}}
+ const hist=(bins,off)=>{const b=new Float32Array(B+1);
+  for(const [c,w] of bins){const i=(c+off-lo)/bw;if(i<-r||i>B+r)continue;
+   for(let j=Math.max(0,Math.ceil(i-r));j<=Math.min(B,i+r);j++){const z=(j-i)*bw/sig;b[j]+=w*Math.exp(-z*z/2)}}
+  return b};
+ const before=hist(cache.raw,0),after=hist(cache.adj,shift);
+ if(cache.sig!==sig){cache.sig=sig;cache.max=Math.max(tallest(cache.raw,sig),tallest(cache.adj,sig))}
+ const max=cache.max;
+ g.fillStyle='#2a2350';g.fillRect(0,H-40,W,40);
+ const by=H-40,mh=Math.max(1,H-115);
+ g.save();
+ g.beginPath();before.forEach((y,j)=>{const x=j/B*W,yy=by-y/max*mh;j?g.lineTo(x,yy):g.moveTo(x,yy)});
+ g.strokeStyle='#8d86ad';g.lineWidth=1.5;g.lineJoin='round';g.lineCap='round';g.stroke();
+ g.restore();
+ g.save();
+ g.beginPath();g.moveTo(0,by);after.forEach((y,j)=>g.lineTo(j/B*W,by-y/max*mh));g.lineTo(W,by);
+ g.fillStyle='rgba(251,146,60,.15)';g.fill();
+ g.beginPath();after.forEach((y,j)=>{const x=j/B*W,yy=by-y/max*mh;j?g.lineTo(x,yy):g.moveTo(x,yy)});
+ g.strokeStyle='#ff9233';g.lineWidth=3;g.lineJoin='round';g.lineCap='round';g.stroke();
+ g.restore();
+ const step=100/span*W;g.textAlign='center';
+ for(let n=Math.floor(lo/100)-1;n*100<lo+span+100;n++){
+  const xv=X(100*n+ISO),xi=X(100*n),key=(n%12+12)%12,main=key==0||key==3;
+  g.fillStyle='#22c55e';g.fillRect(xv-1,44,2,H-84);
+  g.strokeStyle='#3b82f6';g.lineWidth=2;g.setLineDash([7,6]);g.beginPath();g.moveTo(xi,44);g.lineTo(xi,H-40);g.stroke();g.setLineDash([]);
+  if(step>52||main&&step>12){g.font='13px system-ui';g.fillStyle='#4ade80';g.fillText((432*2**(n/12)).toFixed(1),xv,16);g.fillStyle='#60a5fa';g.fillText((440*2**(n/12)).toFixed(1),xi,34)}
+  if(step>26||main&&step>9){g.font='bold 17px system-ui';g.fillStyle='#eee9fb';g.fillText(note(n)+(4+Math.floor((n+9)/12)),xv,H-14)}
+ }
+ if(hover!=null){const c=lo+hover/W*span,n=Math.round((c-ISO)/100),off=Math.round(c-ISO-100*n),right=hover>W/2;
+  g.fillStyle='#ffffff90';g.fillRect(hover,44,1,H-84);
+  g.font='14px system-ui';g.textAlign=right?'right':'left';g.fillStyle='#fff';
+  g.fillText(`${(440*2**(c/1200)).toFixed(1)} Hz, ${note(n)} ${off<0?'':'+'}${off} cents from Verdi`,hover+(right?-8:8),62)}
+}
+function view(l,s){span=Math.max(120,Math.min(5400,s));lo=Math.max(-2700+Math.min(0,shift),Math.min(2800+Math.max(0,shift)-span,l));draw()}
+const zoom=(k,fx=.5)=>{const s=Math.max(120,Math.min(5400,span*k));view(lo+fx*(span-s),s)};
+const resetView=()=>view(1200*Math.log2(base/440)+shift-60,1320);
+
+function plan(scale=1,bpp=.07){
+ const a0=Math.max(0,+$('from').value||0),t1=parseFloat($('to').value),a1=Math.min(dur,isFinite(t1)?t1:dur);
+ let inv=0,rmax=0;const S=Math.max(60,Math.ceil((a1-a0)/2));for(let i=0;i<S;i++){const r=rat(a0+(a1-a0)*(i+.5)/S);inv+=1/r/S;rmax=Math.max(rmax,r)}
+ const r=1/inv,out=(a1-a0)/r,total=limit()*.975*8/out,even=x=>Math.max(2,Math.round(x/2)*2),b0={a0,a1,r,rmax,out};
+ if(art||!W0){
+  const iw=art?art.width:1280,ih=art?art.height:720,k=Math.min(1,1920/Math.max(iw,ih)),a=muted()?0:Math.min(256e3,total*.8);
+  return {...b0,pic:true,ab:Math.round(Math.max(a&&16e3,a*Math.min(1,scale))),vb:Math.round(Math.max(8e3,(total-a)*scale)),fps:1/r,w:even(iw*k),h:even(ih*k)};
+ }
+ const [want,frac]={sound:[256e3,.6],bal:[128e3,.35],pic:[80e3,.18]}[prio];
+ const ab=!muted()?Math.round(Math.max(32e3,still?Math.min(256e3,total*.85):Math.min(want,total*frac))):0;
+ const vb=Math.round(Math.max(30e3,(total-ab)*scale));
+ let f=still?2:fps;while(f>(vb>2.5e6?61:31))f/=2;
+ let k=still?1920/Math.max(W0,H0):Math.sqrt(vb/(f*Math.min(1,r)*bpp*W0*H0));
+ k=Math.min(Math.max(k,240/Math.min(W0,H0)),1,2048/W0,2048/H0);
+ return {...b0,ab,vb,fps:r>1?f/r:Math.max(f,1/r),w:even(W0*k),h:even(H0*k)};
+}
+
+function update(){
+ v.preservesPitch=v.mozPreservesPitch=v.webkitPreservesPitch=false;rate(v.currentTime);$('follow').checked=drift;
+ $('cents').value=shift.toFixed(2);$('srcA').value=(432/2**(shift/1200)).toFixed(2);
+ let hit=0,std=0,all=0;const pc=Array(12).fill(0);
+ for(const p of peaks){const c=p.c+shiftAt(p.t);all+=p.w;pc[(Math.round((c-ISO)/100)%12+12)%12]+=p.w;
+  if(Math.abs(wrap(c-ISO))<8)hit+=p.w;if(Math.abs(wrap(c))<8)std+=p.w}
+ // Border: shift sits on the detected tuning. Green = confident, orange = shaky.
+ const on=audio&&(conf<.2?Math.abs(shift-ISO)<.01:Math.abs(wrap(shift-grid0()))<.01);
+ $('wrap').className=on?conf<.45?'unsure':'auto':'';
+ draw();
+ const top=pc.map((w,i)=>[w,NOTES[i]]).sort((a,b)=>b[0]-a[0]).slice(0,4).map(x=>x[1]).join(', ');
+ $('read').textContent=all?`On Verdi lines: ${Math.round(100*hit/all)}%. On ISO lines: ${Math.round(100*std/all)}%. Main notes: ${top}.`:'';
+ const o=plan();$('pri').hidden=!!(o.pic||still);
+ $('plan').textContent=o.out>0?`${o.w}×${o.h}, ${+(o.fps*o.r).toFixed(2)} fps${o.pic?(art?' (your picture)':' (plain background until you add a picture)'):still?' (still picture detected)':''}, picture ${Math.round(o.vb/1000)} kbps, ${o.ab?`sound ${Math.round(o.ab/1000)} kbps`:'no sound'}, ${o.out.toFixed(1)} s long.`:'The end must be after the start.';
+}
+
+function measureFps(){return new Promise(res=>{
+ if(!v.requestVideoFrameCallback)return res(30);
+ const t=[],was=v.muted;let done=false;
+ const end=()=>{if(done)return;done=true;v.pause();v.muted=was;const d=t.slice(1).map((x,i)=>x-t[i]).filter(x=>x>.004).sort((a,b)=>a-b);res(d.length?1/d[d.length>>1]:30)};
+ const cb=(_,m)=>{t.push(m.mediaTime);t.length<14&&!done?v.requestVideoFrameCallback(cb):end()};
+ v.muted=true;v.requestVideoFrameCallback(cb);v.play().catch(end);setTimeout(end,2000)})}
+
+let busy=false,outUrl='';
+const clearOut=()=>{URL.revokeObjectURL(outUrl);outUrl='';$('out').textContent=''};
+async function load(f){
+ if(!f||busy||$('app').inert)return;
+ busy=true;
+ try{
+  file=f;$('app').hidden=true;clearOut();$('ptext').textContent=$('log').textContent='';$('pre').hidden=true;say('Reading…');
+  shift=0;drift=false;URL.revokeObjectURL(v.src);v.src=URL.createObjectURL(f);
+  await new Promise((ok,no)=>{v.onloadeddata=ok;v.onerror=()=>no(Error('This browser can’t play that file.'))});
+  audio=null;peaks=[];segs=[];spread=0;
+  try{audio=await new OfflineAudioContext(2,1,SR).decodeAudioData(await f.arrayBuffer())}catch{}
+  if(audio&&audio.numberOfChannels>2){const c=new OfflineAudioContext(2,audio.length,SR),s=c.createBufferSource();s.buffer=audio;s.connect(c.destination);s.start();audio=await c.startRendering()}
+  dur=isFinite(v.duration)?v.duration:audio?.duration;if(!(dur>0))throw Error('Couldn’t tell how long that file is.');W0=v.videoWidth;H0=v.videoHeight;
+  still=false;fps=30;if(W0){$('app').hidden=false;fps=await measureFps();$('app').hidden=true;
+  const g=newCanvas(160,160).getContext('2d',{willReadFrequently:true});let prev,max=0,moved=0;
+  for(let i=1;i<=12;i++){await seek(dur*i/13);g.drawImage(v,0,0,160,160);const d=g.getImageData(0,0,160,160).data;
+   if(prev){let s=0;for(let j=0;j<d.length;j++)s+=Math.abs(d[j]-prev[j]);max=Math.max(max,s/d.length);
+    let n=0;for(let j=0;j<d.length;j+=4)if(Math.max(Math.abs(d[j]-prev[j]),Math.abs(d[j+1]-prev[j+1]),Math.abs(d[j+2]-prev[j+2]))>32)n++;moved=Math.max(moved,n)}prev=d}
+  still=max<1&&moved<4;await seek(0)}
+  if(audio)await analyze();
+  $('from').value=0;$('to').value=dur.toFixed(3);$('app').hidden=false;say(f.name);autoAlign();resetView();
+ }catch(e){say(e.message)}
+ busy=false;
+}
+
+const breathe=()=>new Promise(r=>{const c=new MessageChannel;c.port1.onmessage=r;c.port2.postMessage(0)});
+async function varispeed(o){
+ const ch=Math.min(2,audio.numberOfChannels),src=[...Array(ch)].map((_,c)=>audio.getChannelData(c)),end=o.a1*SR;
+ let len=0;for(let pos=o.a0*SR,r=1;pos<end;len++,pos+=r)if(len%480==0)r=ratio(pos/SR);
+ const out=src.map(()=>new Float32Array(len));
+ const fc=Math.min(1,1/o.rmax),h=Math.ceil(16/fc),T=2*h,P=o.rmax>8?64:512,k=new Float32Array((P+1)*T);
+ for(let p=0;p<=P;p++){let s=0;for(let j=0;j<T;j++){const x=j-h+1-p/P,u=x*fc*Math.PI;
+   const q=(x?Math.sin(u)/u:1)*(.42+.5*Math.cos(Math.PI*x/h)+.08*Math.cos(2*Math.PI*x/h));k[p*T+j]=q;s+=q}
+  for(let j=0;j<T;j++)k[p*T+j]/=s}
+ for(let pos=o.a0*SR,n=0,r=1;n<len;n++,pos+=r){
+  if(n%480==0)r=ratio(pos/SR);
+  if(n%48000==0){prog(n/len);await breathe()}
+  const i=Math.floor(pos),q=Math.round((pos-i)*P)*T;
+  for(let c=0;c<ch;c++){let s=0;for(let j=0;j<T;j++)s+=(src[c][i-h+1+j]||0)*k[q+j];out[c][n]=s}
+ }
+ let top=1;for(const a of out)for(let i=0;i<len;i++)top=Math.max(top,Math.abs(a[i]));
+ if(top>1)for(const a of out)for(let i=0;i<len;i++)a[i]/=top;
+ return out;
+}
+
+async function encode(o){
+ const ch=pcm?pcm.length:0;let err;const error=e=>err=e;
+ const mux=new WebMMuxer.Muxer({target:new WebMMuxer.ArrayBufferTarget(),video:{codec:'V_VP9',width:o.w,height:o.h},
+  audio:ch?{codec:'A_OPUS',sampleRate:SR,numberOfChannels:ch}:undefined,firstTimestampBehavior:'offset'});
+ if(ch){const ae=new AudioEncoder({output:(c,m)=>mux.addAudioChunk(c,m),error});
+  const ac={codec:'opus',sampleRate:SR,numberOfChannels:ch,bitrate:o.ab};
+  if(!(await AudioEncoder.isConfigSupported(ac)).supported)throw Error('This browser can’t encode Opus sound.');ae.configure(ac);
+  for(let i=0;i<pcm[0].length;i+=4800){const n=Math.min(4800,pcm[0].length-i),data=new Float32Array(n*ch);
+   pcm.forEach((p,c)=>data.set(p.subarray(i,i+n),c*n));
+   const a=new AudioData({format:'f32-planar',sampleRate:SR,numberOfFrames:n,numberOfChannels:ch,timestamp:Math.round(i/SR*1e6),data});ae.encode(a);a.close();
+   // Let the encoder catch up, so a long file doesn't pile up in memory.
+   while(ae.encodeQueueSize>10&&!err)await new Promise(q=>ae.addEventListener('dequeue',q,{once:true}));if(err)throw err}
+  await ae.flush();if(err)throw err;ae.close()}
+ const ve=new VideoEncoder({output:(c,m)=>mux.addVideoChunk(c,m),error});
+ const vc={codec:'vp09.00.50.08',width:o.w,height:o.h,bitrate:o.vb,framerate:o.pic?1:o.fps*o.r,latencyMode:'quality'};
+ if(!(await VideoEncoder.isConfigSupported(vc)).supported)throw Error('This browser can’t encode VP9 video at this size.');ve.configure(vc);
+ const c=new OffscreenCanvas(o.w,o.h),g=c.getContext('2d');g.imageSmoothingQuality='high';
+ const step=1/o.fps,N=Math.max(1,o.pic?Math.ceil(o.out):Math.round((o.a1-o.a0)*o.fps)),gop=o.pic?30:Math.max(1,Math.round(o.fps*o.r*10));
+ if(o.pic)paintArt(g,o.w,o.h);
+ for(let i=0,t=0;i<N;i++){
+  let len=o.pic?Math.min(1,o.out-i):1;
+  if(!o.pic){const s=o.a0+i*step;len=step/rat(s);
+   await seek(Math.min(s+Math.min(step,.04)/2,dur-.001));g.drawImage(v,0,0,o.w,o.h)}
+  const f=new VideoFrame(c,{timestamp:Math.round(t*1e6),duration:Math.round(len*1e6)});t+=len;
+  ve.encode(f,{keyFrame:i%gop==0});f.close();
+  while(ve.encodeQueueSize>3&&!err)await new Promise(q=>ve.addEventListener('dequeue',q,{once:true}));
+  if(err)throw err;if(i%5==0)prog(i/N);
+ }
+ await ve.flush();ve.close();if(err)throw err;mux.finalize();
+ return new Blob([mux.target.buffer],{type:'video/webm'});
+}
+
+const outName=(ext='webm')=>file.name.replace(/\.[^.]+$/,'')+'_432.'+ext;
+
+const FF='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core';
+function runFF(files,cmds,onp){
+ const src=`importScripts('${FF}.js');onmessage=async e=>{try{
+  const core=await createFFmpegCore({mainScriptUrlOrBlob:'${FF}.js#'+btoa(JSON.stringify({wasmURL:'${FF}.wasm'}))});
+  for(const n in e.data.files)core.FS.writeFile(n,e.data.files[n],{canOwn:true});
+  let pass=0,last=[];core.setLogger(m=>{last.push(m.message);if(last.length>8)last.shift()});core.setProgress(p=>postMessage({pass,p:p.progress,t:p.time}));
+  for(const a of e.data.cmds){postMessage({pass,p:0});core.exec(...a);if(core.ret)throw Error(last.join(' | '));core.reset();pass++}
+  postMessage({done:core.FS.readFile('out.mp4')});
+ }catch(x){postMessage({error:x.message||String(x)})}}`;
+ const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'})),w=new Worker(url);
+ return new Promise((ok,no)=>{
+  const end=()=>{w.terminate();URL.revokeObjectURL(url)};
+  w.onmessage=({data:d})=>{if(d.error!=null){end();no(Error(d.error))}else if(d.done){end();ok(d.done)}else onp(d.pass,d.p,d.t)};
+  w.onerror=e=>{end();no(Error('Could not load the MP4 encoder. Check your internet. '+(e.message||'')))};
+  w.postMessage({files,cmds},files['a.raw']?[files['a.raw'].buffer]:[]);
+ });
+}
+
+async function toMp4(frames,snd,o,n){
+ const files={'v.webm':frames},ain=addAudio(files,snd);
+ const enc=['-vf',`scale=${o.w}:${o.h}`,'-r',(o.fps*o.r).toFixed(3),'-c:v','libx264','-preset','medium','-pix_fmt','yuv420p','-b:v',''+Math.round(o.vb)];
+ stage(`Attempt ${n}: loading the MP4 encoder (about 31 MB)`,null);
+ let seen=-1;
+ const data=await runFF(files,[['-i','v.webm',...enc,'-pass','1','-an','-f','null','/dev/null'],
+  ['-i','v.webm',...ain,...enc,'-pass','2',...(snd?['-c:a','aac','-b:a',''+o.ab]:['-an']),'-movflags','+faststart','out.mp4']],
+  (p,f)=>{if(p!=seen){seen=p;stage(`Attempt ${n}: MP4 pass ${p+1} of 2`)}prog(Math.max(0,Math.min(1,f||0)))});
+ return new Blob([data],{type:'video/mp4'});
+}
+
+function addAudio(files,snd){
+ if(!snd)return [];
+ const ch=snd.length,len=snd[0].length,d=new Float32Array(len*ch);
+ snd.forEach((p,c)=>{for(let i=0;i<len;i++)d[i*ch+c]=p[i]});
+ files['a.raw']=new Uint8Array(d.buffer);
+ return ['-f','f32le','-ar',''+SR,'-ac',''+ch,'-i','a.raw'];
+}
+
+async function stillMp4(snd,o,n){
+ const c=newCanvas(o.w,o.h);paintArt(c.getContext('2d'),o.w,o.h);
+ const files={'i.png':new Uint8Array(await(await new Promise(r=>c.toBlob(r))).arrayBuffer())},ain=addAudio(files,snd);
+ stage(`Attempt ${n}: loading the MP4 encoder (about 31 MB)`,null);
+ let on;
+ const data=await runFF(files,[['-loop','1','-framerate','1','-i','i.png',...ain,'-t',o.out.toFixed(3),
+  '-c:v','libx264','-preset','medium','-tune','stillimage','-crf',''+(16+4*n),'-g','60','-pix_fmt','yuv420p',
+  ...(snd?['-c:a','aac','-b:a',''+o.ab]:[]),'-movflags','+faststart','out.mp4']],
+  (p,f,t)=>{if(!on){on=1;stage(`Attempt ${n}: making the still-picture MP4`)}prog(Math.max(0,Math.min(1,t/1e6/o.out||0)))});
+ return new Blob([data],{type:'video/mp4'});
+}
+
+// Why this browser can't make the file, or ''. A still-picture MP4 needs only ffmpeg.
+function missing(mp4,pic){
+ if(mp4&&pic)return '';
+ const why=!window.VideoEncoder?'This browser can’t encode video (recent desktop Chrome and Firefox can)':!window.WebMMuxer?'A library didn’t load (check your internet, then reload)':!mp4&&!muted()&&!window.AudioEncoder?'This browser can’t encode WebM sound':'';
+ const alt=!mp4&&(pic||window.VideoEncoder&&window.WebMMuxer)?'Try Convert to MP4, or copy':'Copy';
+ return why&&`${why}. ${alt} the ffmpeg command.`;
+}
+
+async function convert(mp4){
+ if(busy)return;
+ const max=limit(),bpp=mp4?.1:.07;
+ let o=plan(1,bpp);if(!(o.out>0))return say('The end must be after the start.');
+ const no=missing(mp4,o.pic)||(o.out>5400?`At this shift it would run ${Math.round(o.out/60)} minutes, too much for the browser. Trim the clip.`:o.ab*o.out/8>max?`Too long to fit in ${mb(max)}. Raise the max size or trim the clip.`:'');
+ if(no)return $('ptext').textContent=no;
+ $('app').inert=true;$('bar').hidden=false;clearOut();$('log').textContent='';v.pause();
+ logLine(`Target: at most ${mb(max)}. Keep this tab open.`);
+ try{
+  stage('Preparing audio',null);await new Promise(r=>setTimeout(r,50));
+  tick=setInterval(paint,1000);
+  const snd=muted()?null:await varispeed(o);pcm=mp4?null:snd;
+  let scale=1,best,frames;
+  if(mp4&&!o.pic){stage('Drawing frames');frames=new Uint8Array(await(await encode({...o,vb:Math.max(1e6,o.vb*3)})).arrayBuffer())}
+  for(let n=1;n<=6;n++){
+   const q=plan(scale,bpp);if(!mp4){o=q;stage(`Encoding, attempt ${n}`)}
+   const b=!mp4?await encode(o):o.pic?await stillMp4(snd,q,n):await toMp4(frames,snd,{...q,w:Math.min(q.w,o.w),h:Math.min(q.h,o.h)},n);
+   if(b.size<=max&&(!best||b.size>best.size))best=b;
+   const again=!best||(!mp4&&!o.pic&&n==1&&best.size<max*.9);
+   logLine(`Attempt ${n}: ${mb(b.size)}, ${b.size>max?'over the limit':'fits'}${again&&n<6?(b.size>max?', so retrying smaller':', with room to spare, so retrying for better quality'):''}.`);
+   if(!again)break;
+   scale*=Math.min(1.5,max*(b.size>max?.92:.96)/b.size);
+  }
+  if(!best)throw Error(`Still over ${mb(max)}. Trim the clip, raise the max size or remove the audio.`);
+  const url=outUrl=URL.createObjectURL(best),vid=document.createElement('video'),a=document.createElement('a');
+  vid.src=url;vid.controls=true;a.href=url;a.download=outName(mp4?'mp4':'webm');a.className='btn';a.textContent=mp4?'Save MP4':'Save WebM';
+  $('out').append(vid,document.createElement('br'),a);
+  $('ptext').textContent=`Done: ${mb(best.size)} of ${mb(max)}.`;
+ }catch(e){$('ptext').textContent='Conversion failed: '+e.message}
+ clearInterval(tick);$('app').inert=false;$('bar').hidden=true;
+}
+$('go').onclick=()=>convert(false);$('go4').onclick=()=>convert(true);
+
+$('cmd').onclick=()=>{
+ const o=plan();if(!(o.out>0))return say('The end must be after the start.');
+ const q=s=>`'${s.replace(/'/g,"'\\''")}'`;
+ const meta='-map_metadata -1 -map_metadata:s -1 -map_chapters -1';
+ const c=`ffmpeg -y -ss ${o.a0} -t ${(o.a1-o.a0).toFixed(3)} -i ${q(file.name)} -vf "setpts=PTS/${o.r.toFixed(6)},fps=${(o.fps*o.r).toFixed(3)},scale=${o.w}:${o.h}:flags=lanczos,format=yuv420p" -c:v libvpx-vp9 -b:v ${Math.round(o.vb/1000)}k -deadline good -cpu-used 1 -row-mt 1 ${meta}`;
+ const af=!muted()?`-ac ${Math.min(2,audio.numberOfChannels)} -af "aresample=48000,asetrate=${Math.round(SR*o.r)},aresample=48000" -c:a libopus -b:a ${Math.round(o.ab/1000)}k`:'-an';
+ const s=o.pic?`ffmpeg -y ${art?`-loop 1 -framerate 1 -i ${q(artName)}`:'-f lavfi -i color=0x17132a:s=1280x720:r=1'} -ss ${o.a0} -t ${(o.a1-o.a0).toFixed(3)} -i ${q(file.name)} -map 0:v -map '1:a?' -vf scale=${o.w}:${o.h},format=yuv420p -c:v libvpx-vp9 -crf 32 -b:v ${Math.round(o.vb/1000)}k ${meta} ${af} -t ${o.out.toFixed(3)} ${q(outName())}`:`${c} -pass 1 -an -f null /dev/null &&\n${c} -pass 2 ${af} ${q(outName())}`;
+ $('pre').textContent=s+'\n\n# Quoted for bash or zsh (macOS, Linux).'+(drift?'\n# Uses one average shift. Only the Convert button follows shifting tuning.':'');
+ $('pre').hidden=false;(navigator.clipboard?.writeText(s)??Promise.reject()).then(()=>$('ptext').textContent='Command copied.',()=>$('ptext').textContent='Couldn’t copy. Select the command below.');
+};
+
+const take=list=>{let m;for(const f of list){if(f.type.startsWith('image/'))setArt(f);else m=m||f}if(m)load(m)};
+const jump=fn=>{const s=shift;fn();view(lo+shift-s,span)};
+$('file').onchange=e=>take(e.target.files);
+$('ifile').onchange=e=>setArt(e.target.files[0]);
+$('iclear').onclick=()=>{art=null;v.removeAttribute('poster');$('ipick').hidden=true;$('ifile').value='';if(!$('app').hidden)update()};
+const dropBox=e=>{const el=e.target?.closest?e.target:e.target?.parentElement;return el?.closest?.('#drop,#idrop')||null};
+const hasFiles=e=>Array.from(e.dataTransfer?.types||[]).includes('Files');
+const setDrop=dz=>{for(const b of[$('drop'),$('idrop')]){b.classList.toggle('over',b===dz);b.classList.toggle('dim',!!dz&&b!==dz)}};
+const clearDrop=()=>setDrop(null);
+ondragenter=ondragover=e=>{e.preventDefault();if(!hasFiles(e))return;if(e.dataTransfer)e.dataTransfer.dropEffect='copy';setDrop(dropBox(e))};
+ondragleave=e=>{if(!e.relatedTarget||!document.documentElement.contains(e.relatedTarget))clearDrop()};
+ondragend=clearDrop;addEventListener('blur',clearDrop);
+ondrop=e=>{e.preventDefault();clearDrop();if(e.dataTransfer?.files?.length)take(e.dataTransfer.files)};
+$('auto').onclick=()=>jump(autoAlign);
+$('iso').onclick=()=>jump(()=>{shift=ISO;drift=false;update()});
+$('off').onclick=()=>jump(()=>{shift=0;drift=false;update()});
+$('follow').onchange=e=>{drift=e.target.checked;update()};
+$('pri').onclick=e=>{if(!e.target.dataset.p)return;prio=e.target.dataset.p;for(const b of $('pri').children)b.setAttribute('aria-pressed',b==e.target);update()};
+$('from').oninput=$('to').oninput=$('max').oninput=$('mute').onchange=update;
+const manual=s=>{shift=Math.max(-4800,Math.min(4800,s));update()};
+$('cents').onchange=e=>{const n=parseFloat(e.target.value);if(isFinite(n)){drift=false;jump(()=>manual(n))}else update()};
+$('srcA').onchange=e=>{const n=parseFloat(e.target.value);if(n>0){drift=false;jump(()=>manual(1200*Math.log2(432/n)))}else update()};
+const grid0=()=>ISO-(audio&&conf>=.2?est:0);
+const green=n=>{let t=grid0()+100*n;if(t>4800)t-=100;if(t<-4800)t+=100;return t};
+const nearest=s=>green(Math.round((s-grid0())/100));
+function hop(d){const k=(shift-grid0())/100,mid=()=>1200*Math.log2(base/440)+600+shift,seen=()=>mid()>=lo&&mid()<=lo+span,was=seen();
+ manual(green(d>0?Math.floor(k+.005)+1:Math.ceil(k-.005)-1));if(was&&!seen())view(mid()-span/2,span)}
+$('prev').onclick=()=>hop(-1);$('next').onclick=()=>hop(1);
+$('snap').onchange=e=>{if(e.target.checked)manual(nearest(shift))};
+let drag=null;
+const inStrip=e=>e.offsetY>cv.clientHeight-40;
+cv.onpointerdown=e=>{drag={x:e.clientX,pan:inStrip(e)||e.shiftKey,s:shift};cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{hover=e.offsetX;cv.style.cursor=inStrip(e)?'grab':'ew-resize';
+ if(!drag)return draw();
+ const dc=(e.clientX-drag.x)/cv.clientWidth*span;drag.x=e.clientX;
+ if(drag.pan)return view(lo-dc,span);
+ drag.s=Math.max(-4800,Math.min(4800,drag.s+dc));manual($('snap').checked?nearest(drag.s):drag.s)};
+cv.onpointerup=cv.onpointercancel=()=>drag=null;
+cv.onpointerleave=()=>{hover=null;draw()};
+cv.onwheel=e=>{e.preventDefault();const k=e.deltaMode?33:1;
+ if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))view(lo+(e.deltaX||e.deltaY)*k/cv.clientWidth*span,span);
+ else zoom(Math.exp(Math.max(-100,Math.min(100,e.deltaY*k))*.002),e.offsetX/cv.clientWidth)};
+cv.onkeydown=e=>{const d={ArrowLeft:-1,ArrowRight:1}[e.key];
+ if(d){e.preventDefault();$('snap').checked?hop(d):manual(shift+d)}else if(e.key=='+'||e.key=='=')zoom(.8);else if(e.key=='-')zoom(1.25)};
+$('play').onclick=()=>v.paused?v.play():v.pause();
+v.addEventListener('play',()=>$('play').textContent='Pause');v.addEventListener('pause',()=>$('play').textContent='Play');
+$('zin').onclick=()=>zoom(.6);$('zout').onclick=()=>zoom(1/.6);$('home').onclick=resetView;
+v.ontimeupdate=v.onplay=()=>rate(v.currentTime);
+onresize=()=>{if(!$('app').hidden)draw()};
+</script></body></html>
